@@ -25,6 +25,7 @@ import {
   BODY_SPEECH_LEVEL_THRESHOLD,
   bodySpeechSignalActive,
 } from './speech-signal';
+import { startLanMirrorResponder } from './lan-mirror';
 
 const INITIAL_STATE: VoiceState = {
   activity: 'idle',
@@ -62,6 +63,8 @@ export function App() {
   // A counter, not a flag: a reset must reach the camera even when the one
   // before it left the framing correct.
   const [resetRequest, setResetRequest] = useState(0);
+
+  useEffect(() => startLanMirrorResponder(), []);
 
   useEffect(() => {
     const bridge = window.personaBridge;

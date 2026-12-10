@@ -96,6 +96,20 @@ const personaBridge = {
     ipcRenderer.send('persona:set-mouse-passthrough', ignore),
   subscribe: (listener: (event: AvatarRendererEvent) => void): Unsubscribe =>
     subscribePersonaEvents(listener),
+  // SPIKE: LAN mirror signaling.
+  onMirrorOffer: (listener: (id: number, sdp: string) => void): Unsubscribe => {
+    const handler = (_event: IpcRendererEvent, id: number, sdp: string): void =>
+      listener(id, sdp);
+    ipcRenderer.on('persona:mirror-offer', handler);
+    return () => ipcRenderer.off('persona:mirror-offer', handler);
+  },
+  onMirrorStop: (listener: () => void): Unsubscribe => {
+    const handler = (): void => listener();
+    ipcRenderer.on('persona:mirror-stop', handler);
+    return () => ipcRenderer.off('persona:mirror-stop', handler);
+  },
+  sendMirrorAnswer: (id: number, sdp: string | null, error?: string): void =>
+    ipcRenderer.send('persona:mirror-answer', id, sdp, error),
 } satisfies PersonaBridgeApi;
 
 const personaSettings = {

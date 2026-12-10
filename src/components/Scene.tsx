@@ -5,7 +5,8 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { renderLanMirror } from '../lan-mirror';
 import {
   ContactShadows,
   Environment,
@@ -428,6 +429,12 @@ function PointerFocusController({
   return null;
 }
 
+// SPIKE: mounted last so it draws after this frame's avatar updates.
+function LanMirrorView() {
+  useFrame((state) => renderLanMirror(state.scene, state.camera, state.gl));
+  return null;
+}
+
 export function Scene(props: SceneProps) {
   const lighting = resolveLightingSettings(props.lighting);
   // Shared with the render loop by reference: pointer events and frames both
@@ -533,6 +540,7 @@ export function Scene(props: SceneProps) {
         screenSpacePanning
         zoomSpeed={0.8}
       />
+      <LanMirrorView />
     </Canvas>
   );
 }

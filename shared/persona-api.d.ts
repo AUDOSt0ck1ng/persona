@@ -403,6 +403,10 @@ export interface PersonaBridgeApi {
   moveBy(dx: number, dy: number): void;
   setMousePassthrough(ignore: boolean): void;
   subscribe(listener: (event: AvatarRendererEvent) => void): () => void;
+  // SPIKE: LAN mirror signaling, answered by the avatar renderer.
+  onMirrorOffer?(listener: (id: number, sdp: string) => void): () => void;
+  onMirrorStop?(listener: () => void): () => void;
+  sendMirrorAnswer?(id: number, sdp: string | null, error?: string): void;
 }
 
 export interface PersonaSettingsApi {
