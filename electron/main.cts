@@ -1416,7 +1416,9 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     ipcMain.handle("persona:get-snapshot", () => latestEvent);
-    ipcMain.on("persona:mirror-answer", (_event, id, sdp, error) => {
+    ipcMain.on("persona:mirror-answer", (event, id, sdp, error) => {
+      if (!avatarWindow || avatarWindow.isDestroyed()) return;
+      if (event.sender !== avatarWindow.webContents) return;
       settleOfferRequest(id, sdp, error);
     });
     if (LAN_MIRROR_AT_LAUNCH) setLanMirrorEnabled(true);
