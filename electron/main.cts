@@ -104,6 +104,13 @@ import {
   type AnimationGeneratorService,
 } from './animation-generator.cjs';
 import { exportAnimationLibraryClip } from './animation-clip-export.cjs';
+import {
+  createOfferRequest,
+  LAN_MIRROR_AT_LAUNCH,
+  settleOfferRequest,
+  startLanMirror,
+  type LanMirror,
+} from './lan-mirror.cjs';
 
 // Derived rather than imported so it cannot drift from the union the renderer
 // actually receives.
@@ -147,6 +154,9 @@ const debugEnabled = process.env.PERSONA_DEBUG === "1";
 
 let avatarWindow: BrowserWindow | null = null;
 let avatarRendererLoaded = false;
+// SPIKE: unlike a plain hide, voice and animation events cannot bring the
+// window back; only an explicit show clears it. Not persisted.
+let keepHidden = false;
 let settingsWindow: BrowserWindow | null = null;
 let settingsWindowPresentationGate: SettingsWindowPresentationGate | null = null;
 let settingsStore: SettingsStore | null = null;
@@ -186,6 +196,12 @@ let heldExpression: {
 let heldExpressionTimer: NodeJS.Timeout | null = null;
 const pendingRendererEvents = new PendingRendererEvents();
 const clickThrough = createClickThroughState(process.platform);
+
+// SPIKE: Chromium hides host IPs behind mDNS names that many phones cannot
+// resolve. Only settable before startup, so it stays on even while the tray
+// toggle has the mirror off; nothing else in Persona uses WebRTC.
+app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns');
+let lanMirror: LanMirror | null = null;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -305,6 +321,10 @@ function scheduleHyprlandWindowConfiguration({
 }
 
 function showOverlay({ focus = false }: { focus?: boolean } = {}): void {
+  if (keepHidden) {
+    keepHidden = false;
+    refreshTrayMenu();
+  }
   if (!hasConfiguredModel()) {
     showSettings();
     return;
@@ -318,6 +338,62 @@ function showOverlay({ focus = false }: { focus?: boolean } = {}): void {
     window.showInactive();
   }
   scheduleHyprlandWindowConfiguration();
+}
+
+// For shows the user did not ask for: voice, levels, animations, setup.
+function autoShowOverlay(): void {
+  if (!keepHidden) showOverlay();
+}
+
+function requestMirrorAnswer(offerSdp: string): Promise<string> {
+  if (!avatarWindow || avatarWindow.isDestroyed() || !avatarRendererLoaded) {
+    return Promise.reject(new Error("avatar window is not ready"));
+  }
+  const target = avatarWindow.webContents;
+  return createOfferRequest(
+    (id, sdp) => target.send("persona:mirror-offer", id, sdp),
+    offerSdp,
+  );
+}
+
+// Closing the server alone would leave connected viewers streaming, since
+// WebRTC media flows peer to peer, so the renderer is told to drop them too.
+function setLanMirrorEnabled(enabled: boolean): void {
+  if (enabled && !lanMirror) {
+    const mirror = startLanMirror({
+      requestAnswer: requestMirrorAnswer,
+      onStartFailed: (error, port) => {
+        if (lanMirror !== mirror) return;
+        setLanMirrorEnabled(false);
+        const reason = (error as NodeJS.ErrnoException).code === "EADDRINUSE"
+          ? `Port ${port} is already in use by another program.`
+          : error.message;
+        void dialog.showMessageBox({
+          type: "warning",
+          title: "LAN mirror",
+          message: "LAN mirror could not start, so it has been turned off.",
+          detail: `${reason}\nSet PERSONA_MIRROR_PORT to use a different port.`,
+        });
+      },
+    });
+    lanMirror = mirror;
+  } else if (!enabled && lanMirror) {
+    lanMirror.close();
+    lanMirror = null;
+    if (avatarWindow && !avatarWindow.isDestroyed()) {
+      avatarWindow.webContents.send("persona:mirror-stop");
+    }
+  }
+  if (avatarWindow && !avatarWindow.isDestroyed()) {
+    avatarWindow.webContents.setBackgroundThrottling(!enabled);
+  }
+  refreshTrayMenu();
+}
+
+function setKeepHidden(enabled: boolean): void {
+  keepHidden = enabled;
+  if (enabled) void hideOverlay();
+  refreshTrayMenu();
 }
 
 async function hideOverlay(): Promise<void> {
@@ -448,6 +524,8 @@ function createWindow(): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // SPIKE: an occluded window would otherwise stop feeding the mirror.
+      backgroundThrottling: lanMirror === null,
     },
   });
   avatarWindow = window;
@@ -602,7 +680,7 @@ function publishSettings(snapshot: SettingsSnapshot): SettingsSnapshot {
   reconcileHeldExpression(snapshot);
   if (!wasConfigured && modelConfigured) {
     void audioListener?.start();
-    showOverlay();
+    autoShowOverlay();
   } else if (wasConfigured && !modelConfigured) {
     audioListener?.stop();
     const inactiveState = voiceState("idle", "inactive");
@@ -1073,16 +1151,16 @@ function handleBridgeEvent(event: AvatarRendererEvent): void {
       canShowAvatar &&
       (event.state.phase === "starting" || event.state.phase === "active")
     ) {
-      showOverlay();
+      autoShowOverlay();
     }
   } else if (
     canShowAvatar &&
     event.type === "audio-level" &&
     event.level > 0.025
   ) {
-    showOverlay();
+    autoShowOverlay();
   } else if (canShowAvatar && event.type === "animation") {
-    showOverlay();
+    autoShowOverlay();
   }
   if (canShowAvatar) emitToRenderer(event);
 }
@@ -1162,6 +1240,18 @@ function refreshTrayMenu(): void {
     ? [
         { label: "Show Persona", click: () => showOverlay({ focus: true }) },
         { label: "Hide Persona", click: () => void hideOverlay() },
+        {
+          label: "Keep Persona hidden",
+          type: "checkbox",
+          checked: keepHidden,
+          click: (item) => setKeepHidden(item.checked),
+        },
+        {
+          label: "LAN mirror",
+          type: "checkbox",
+          checked: lanMirror !== null,
+          click: (item) => setLanMirrorEnabled(item.checked),
+        },
         { label: "Recenter Persona", click: recenterAvatar },
         { label: "Settings…", click: showSettings },
         { type: "separator" },
@@ -1326,6 +1416,12 @@ if (!app.requestSingleInstanceLock()) {
     }
 
     ipcMain.handle("persona:get-snapshot", () => latestEvent);
+    ipcMain.on("persona:mirror-answer", (event, id, sdp, error) => {
+      if (!avatarWindow || avatarWindow.isDestroyed()) return;
+      if (event.sender !== avatarWindow.webContents) return;
+      settleOfferRequest(id, sdp, error);
+    });
+    if (LAN_MIRROR_AT_LAUNCH) setLanMirrorEnabled(true);
     // Click-through is deliberately not the get-snapshot "last event", so the
     // renderer reads it separately. Pulling it on mount means a renderer that
     // loaded after the event was pushed, or reloaded later, still learns the
@@ -1909,6 +2005,7 @@ app.on("before-quit", () => {
   clearHyprlandConfigurationTimer();
   audioListener?.stop();
   animationGenerator?.close();
+  lanMirror?.close();
   globalShortcut.unregisterAll();
   void mcpHandler?.close();
   void bridge

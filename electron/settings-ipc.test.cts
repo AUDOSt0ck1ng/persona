@@ -139,6 +139,7 @@ test("main registers every settings and VRoid Hub channel behind the gate", () =
     "persona:get-click-through",
     "persona:get-snapshot",
     "persona:hide",
+    "persona:mirror-answer",
     "persona:move-by",
     "persona:set-mouse-passthrough",
     "persona:settings-get",
@@ -155,6 +156,13 @@ test("main registers every settings and VRoid Hub channel behind the gate", () =
     source.slice(source.indexOf('ipcMain.on("persona:set-mouse-passthrough"')),
     /^[^)]*\)[\s\S]{0,600}?event\.sender !== avatarWindow\.webContents/,
     "the passthrough channel must check its sender by hand",
+  );
+  // An answer settles a LAN viewer's WebRTC offer, so only the avatar
+  // renderer, which owns the mirror, may send one.
+  assert.match(
+    source.slice(source.indexOf('ipcMain.on("persona:mirror-answer"')),
+    /^[^)]*\)[\s\S]{0,600}?event\.sender !== avatarWindow\.webContents/,
+    "the mirror answer channel must check its sender by hand",
   );
   assert.ok(
     gated.filter((channel) => channel.startsWith("persona:settings-")).length >
